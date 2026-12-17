@@ -178,6 +178,23 @@ tailmix completion fish | source      # fish
 For PowerShell, run
 `tailmix completion powershell | Out-String | Invoke-Expression`.
 
+## Fork differences
+
+This is the david1gp fork of [maisem/tailmix](https://github.com/maisem/tailmix).
+It tracks upstream and adds these behaviors:
+
+- **Subnet and exit-node advertising.** `tailmix advertise list/set/clear`
+  offers LAN prefixes, or `0.0.0.0/0` and `::/0` for exit-node service, to a
+  profile's tailnet, per profile. On Linux in TUN mode, tailmixd sets up the
+  forwarding, `FORWARD` accepts, and masquerade for advertised prefixes.
+  Stop `tailscaled` first.
+- **Split-DNS address rewrite.** For a route bound to profile P, an A or AAAA
+  answer whose address is a canonical tailnet address of P's own self node,
+  peers, or Services is rewritten to that node's effective IP. Other profiles'
+  addresses and all other answers are left alone. This is proposed upstream;
+  background in [maisem/tailmix#17](https://github.com/maisem/tailmix/issues/17).
+  See [`docs/design.md`](docs/design.md).
+
 ## Documentation
 
 - [Linux guide](docs/linux-install.md)
