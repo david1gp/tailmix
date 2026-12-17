@@ -10,15 +10,17 @@ import (
 	"strings"
 	"sync"
 
+	tailmixdns "github.com/maisem/tailmix/dns"
 	"github.com/maisem/tailmix/tsnet"
 	"github.com/tailscale/wireguard-go/tun"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/dnstype"
 	"tailscale.com/types/logger"
+	"tailscale.com/types/netmap"
 	"tailscale.com/util/dnsname"
 )
 
@@ -26,7 +28,6 @@ type TSNetConfig struct {
 	ProfileID      string
 	Alias          string
 	Dir            string
-	Hostname       string
 	AuthKey        string
 	MagicDNSSuffix string
 	UserLogf       logger.Logf
@@ -53,7 +54,6 @@ func (e *TSNetEngine) Start(ctx context.Context) error {
 	}
 	s := &tsnet.Server{
 		Dir:               e.cfg.Dir,
-		Hostname:          e.cfg.Hostname,
 		UserLogf:          e.cfg.UserLogf,
 		Logf:              e.cfg.Logf,
 		LogUpload:         e.cfg.LogUpload,
@@ -103,42 +103,32 @@ func (e *TSNetEngine) LocalBackend() (*ipnlocal.LocalBackend, error) {
 // configuration. In particular, LocalBackend applies Tailscale's exit-node
 // DNS proxy and UseWithExitNode rules before selecting an upstream resolver.
 func (e *TSNetEngine) QueryDNS(name string, queryType dnsmessage.Type) ([]byte, error) {
-	backend, err := e.LocalBackend()
-	if err != nil {
-		return nil, err
-	}
-	response, _, err := backend.QueryDNS(name, queryType)
-	return response, err
+	return e.queryDNS(context.Background(), name, queryType)
 }
 
-// QueryDNSContext bounds work shared by every forwarder for this engine. The
-// backend API has no request context; a slot stays occupied until it returns.
+// QueryDNSContext is QueryDNS bounded by ctx. It also limits the number of
+// concurrent queries shared by every forwarder for this engine.
 func (e *TSNetEngine) QueryDNSContext(ctx context.Context, name string, queryType dnsmessage.Type) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	e.dnsOnce.Do(func() { e.dnsSlots = make(chan struct{}, 16) })
 	select {
 	case e.dnsSlots <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	type result struct {
-		response []byte
-		err      error
+	defer func() { <-e.dnsSlots }()
+	return e.queryDNS(ctx, name, queryType)
+}
+
+func (e *TSNetEngine) queryDNS(ctx context.Context, name string, queryType dnsmessage.Type) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() { <-e.dnsSlots }()
-		response, err := e.QueryDNS(name, queryType)
-		done <- result{response, err}
-	}()
-	select {
-	case res := <-done:
-		return res.response, res.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	backend, err := e.LocalBackend()
+	if err != nil {
+		return nil, err
 	}
+	response, _, err := backend.QueryDNS(ctx, name, queryType)
+	return response, err
 }
 
 func (e *TSNetEngine) WatchUpdates(ctx context.Context, notify func()) error {
@@ -174,30 +164,42 @@ func (e *TSNetEngine) WatchUpdates(ctx context.Context, notify func()) error {
 		if n.ErrMessage != nil {
 			return fmt.Errorf("backend: %s", *n.ErrMessage)
 		}
-		changed := n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0
-		if n.State != nil && *n.State == ipn.Running {
-			changed = true
-		}
-		if changed {
+		if profileStatusChanged(n) {
 			notify()
 		}
 	}
+}
+
+// Online patches carry exit availability without a full peer replacement.
+// Endpoint/last-seen-only patches do not change the policy status we project.
+// Login URLs, finished logins and user profiles change what status shows.
+func profileStatusChanged(n ipn.Notify) bool {
+	if n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || n.State != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0 ||
+		n.BrowseToURL != nil || n.LoginFinished != nil || len(n.UserProfiles) != 0 {
+		return true
+	}
+	for _, patch := range n.PeerChangedPatch {
+		if patch != nil && patch.Online != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	if e.server == nil {
 		return Status{ProfileID: e.cfg.ProfileID, Alias: e.cfg.Alias, Kind: "tailscale", MagicDNSSuffix: e.cfg.MagicDNSSuffix}, nil
 	}
-	lc, err := e.server.LocalClient()
+	backend, err := e.LocalBackend()
 	if err != nil {
 		return Status{}, err
 	}
-	st, err := lc.Status(ctx)
-	if err != nil {
-		return Status{}, err
-	}
+	return projectTSNetStatus(e.cfg, backend.Status(), backend.Prefs(), backend.NetMapNoPeers()), nil
+}
+
+func projectTSNetStatus(cfg TSNetConfig, st *ipnstate.Status, prefs ipn.PrefsView, nm *netmap.NetworkMap) Status {
 	ips := slices.Clone(st.TailscaleIPs)
-	suffix := e.cfg.MagicDNSSuffix
+	suffix := cfg.MagicDNSSuffix
 	if st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSSuffix != "" {
 		suffix = st.CurrentTailnet.MagicDNSSuffix
 	}
@@ -219,6 +221,7 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 			NodeID:         nodeID,
 			DNSName:        normalizeDNSRoute(peer.DNSName),
 			TailscaleIPs:   append([]netip.Addr(nil), peer.TailscaleIPs...),
+			SSHHostKeys:    slices.Clone(peer.SSH_HostKeys),
 			Online:         peer.Online,
 			ExitNode:       peer.ExitNode,
 			ExitNodeOption: peer.ExitNodeOption,
@@ -252,52 +255,50 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	routeAll := false
 	exitNodeID := ""
 	var advertisedRoutes []netip.Prefix
-	if prefs, err := lc.GetPrefs(ctx); err == nil {
-		shieldsUp = prefs.ShieldsUp
-		routeAll = prefs.RouteAll
-		exitNodeID = string(prefs.ExitNodeID)
-		advertisedRoutes = append([]netip.Prefix(nil), prefs.AdvertiseRoutes...)
+	if prefs.Valid() {
+		shieldsUp = prefs.ShieldsUp()
+		routeAll = prefs.RouteAll()
+		exitNodeID = string(prefs.ExitNodeID())
+		advertisedRoutes = append([]netip.Prefix(nil), prefs.AdvertiseRoutes().AsSlice()...)
 	}
 	var dnsRoutes []DNSRouteStatus
 	var searchDomains []string
 	var services []ServiceStatus
-	if backend, err := e.LocalBackend(); err == nil {
-		if nm := backend.NetMapNoPeers(); nm != nil {
-			services = serviceStatuses(nm.Services(), suffix)
-			if suffix != "" && nm.DNS.Proxied {
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{Domain: normalizeDNSRoute(suffix), Source: "magicdns"})
+	if nm != nil {
+		services = serviceStatuses(nm.Services(), suffix)
+		if suffix != "" && nm.DNS.Proxied {
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{Domain: normalizeDNSRoute(suffix), Source: "magicdns"})
+		}
+		for domain, resolvers := range nm.DNS.Routes {
+			normalizedDomain := normalizeDNSRoute(domain)
+			if nm.DNS.Proxied && len(resolvers) == 0 && normalizedDomain == normalizeDNSRoute(suffix) {
+				continue
 			}
-			for domain, resolvers := range nm.DNS.Routes {
-				normalizedDomain := normalizeDNSRoute(domain)
-				if nm.DNS.Proxied && len(resolvers) == 0 && normalizedDomain == normalizeDNSRoute(suffix) {
-					continue
-				}
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{
-					Domain:    normalizedDomain,
-					Source:    "split-dns",
-					Resolvers: cloneResolvers(resolvers),
-				})
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{
+				Domain:    normalizedDomain,
+				Source:    "split-dns",
+				Resolvers: tailmixdns.CloneResolvers(resolvers),
+			})
+		}
+		defaultResolvers := nm.DNS.Resolvers
+		if len(defaultResolvers) == 0 {
+			defaultResolvers = nm.DNS.FallbackResolvers
+		}
+		if len(defaultResolvers) != 0 {
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{
+				Domain:    ".",
+				Source:    "default",
+				Resolvers: tailmixdns.CloneResolvers(defaultResolvers),
+			})
+		}
+		seenSearchDomains := map[string]bool{}
+		for _, raw := range nm.DNS.Domains {
+			domain := normalizeDNSRoute(raw)
+			if domain == "" || domain == "." || seenSearchDomains[domain] {
+				continue
 			}
-			defaultResolvers := nm.DNS.Resolvers
-			if len(defaultResolvers) == 0 {
-				defaultResolvers = nm.DNS.FallbackResolvers
-			}
-			if len(defaultResolvers) != 0 {
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{
-					Domain:    ".",
-					Source:    "default",
-					Resolvers: cloneResolvers(defaultResolvers),
-				})
-			}
-			seenSearchDomains := map[string]bool{}
-			for _, raw := range nm.DNS.Domains {
-				domain := normalizeDNSRoute(raw)
-				if domain == "" || domain == "." || seenSearchDomains[domain] {
-					continue
-				}
-				seenSearchDomains[domain] = true
-				searchDomains = append(searchDomains, domain)
-			}
+			seenSearchDomains[domain] = true
+			searchDomains = append(searchDomains, domain)
 		}
 	}
 	sort.Slice(dnsRoutes, func(i, j int) bool {
@@ -308,8 +309,8 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	})
 	sort.Strings(searchDomains)
 	return Status{
-		ProfileID:        e.cfg.ProfileID,
-		Alias:            e.cfg.Alias,
+		ProfileID:        cfg.ProfileID,
+		Alias:            cfg.Alias,
 		Kind:             "tailscale",
 		MagicDNSSuffix:   suffix,
 		BackendState:     st.BackendState,
@@ -327,7 +328,7 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 		RouteAll:         routeAll,
 		ExitNodeID:       exitNodeID,
 		AdvertisedRoutes: advertisedRoutes,
-	}, nil
+	}
 }
 
 func serviceStatuses(services map[tailcfg.ServiceName]tailcfg.ServiceDetails, magicDNSSuffix string) []ServiceStatus {
@@ -460,16 +461,6 @@ func routeAdvertiserName(hostName, dnsName, nodeID string) string {
 		return dnsname.FirstLabel(dnsName)
 	}
 	return nodeID
-}
-
-func cloneResolvers(in []*dnstype.Resolver) []*dnstype.Resolver {
-	out := make([]*dnstype.Resolver, 0, len(in))
-	for _, resolver := range in {
-		if resolver != nil {
-			out = append(out, resolver.Clone())
-		}
-	}
-	return out
 }
 
 func nodeIDString(stable tailcfg.StableNodeID, numeric tailcfg.NodeID) string {

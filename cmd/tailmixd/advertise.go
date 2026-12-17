@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/maisem/tailmix/controlapi"
+	"github.com/maisem/tailmix/networkplan"
 	tailmixprofile "github.com/maisem/tailmix/profile"
 	"github.com/maisem/tailmix/state"
 )
@@ -61,7 +62,7 @@ func (s *supervisor) SetAdvertiseRoutes(_ context.Context, request controlapi.Pa
 	if err := s.requireAdvertiseSupportedLocked(); err != nil {
 		return controlapi.AdvertisedRoutes{}, err
 	}
-	next := cloneState(s.st)
+	next := state.Clone(s.st)
 	configured, err := profileByName(&next, request.ProfileName)
 	if err != nil {
 		return controlapi.AdvertisedRoutes{}, err
@@ -107,7 +108,7 @@ func (s *supervisor) ClearAdvertiseRoutes(_ context.Context, name string) (contr
 	if err := s.requireAdvertiseSupportedLocked(); err != nil {
 		return controlapi.AdvertisedRoutes{}, err
 	}
-	next := cloneState(s.st)
+	next := state.Clone(s.st)
 	configured, err := profileByName(&next, name)
 	if err != nil {
 		return controlapi.AdvertisedRoutes{}, err
@@ -135,7 +136,7 @@ func validateAdvertisePrefix(st state.State, prefix netip.Prefix) (netip.Prefix,
 		return netip.Prefix{}, controlapi.NewError("invalid_prefix", "invalid IP prefix")
 	}
 	prefix = prefix.Masked()
-	if prefix.Bits() != 0 && routeOverlapsReserved(st, prefix) {
+	if prefix.Bits() != 0 && networkplan.RouteOverlapsReserved(st, prefix) {
 		return netip.Prefix{}, controlapi.NewError("invalid_prefix", "route %v overlaps a tailmix reserved range", prefix)
 	}
 	return prefix, nil

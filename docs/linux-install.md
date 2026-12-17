@@ -4,12 +4,16 @@ You need systemd, `curl`, and root access.
 
 ## Do this
 
-1. Stop the regular Tailscale service so it does not compete for routes and
-   DNS:
+1. Disconnect the regular Tailscale client. It competes with tailmix for
+   routes and DNS, so tailmix does not work properly while it is connected:
 
    ```sh
-   sudo systemctl disable --now tailscaled
+   sudo tailscale down
    ```
+
+   It stays down after a reboot. To remove it completely instead, run
+   `sudo systemctl disable --now tailscaled`. The installer and
+   `tailmix status` warn while Tailscale is still running or connected.
 
 2. Download the stable-release installer, inspect it, then install and start
    the service:
@@ -64,11 +68,16 @@ sudo tailmix update check
 sudo tailmix update apply
 ```
 
-Automatic stable-release updates are enabled by default. The daemon checks
-after a randomized startup delay and then daily, verifies the release checksum,
-switches `tailmix` and `tailmixd` together, and restarts itself. No systemd timer
-is installed. Use `sudo tailmix update disable` to opt out and
-`sudo tailmix update enable` to turn automatic updates back on.
+Automatic updates are enabled by default. After a randomized startup delay
+and then daily, the daemon asks tailmix.net which release to run, downloads
+that release from GitHub, verifies its checksum, switches `tailmix` and
+`tailmixd` together, and restarts itself. tailmix.net rolls releases out
+gradually and may also name an older release to roll back. No systemd timer
+is installed. Each check sends the running version, a random installation ID,
+and Tailscale's host information (including the hostname); see
+[Updates](../README.md#updates). Use `sudo tailmix update disable` to opt out
+and stop the check-ins, and `sudo tailmix update enable` to turn automatic
+updates back on.
 
 ## Change daemon flags
 

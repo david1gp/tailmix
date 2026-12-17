@@ -12,19 +12,26 @@ Inc.
 
 ## Install
 
-Disconnect the regular Tailscale client first; it competes with tailmix for
-routes and DNS.
+1. Disconnect the regular Tailscale client. It competes with tailmix for
+   routes and DNS, so tailmix does not work properly while it is connected.
 
-1. Install and start tailmix (macOS, or Linux with systemd):
+   - macOS: choose **Disconnect** in the Tailscale menu bar app.
+   - Linux: `sudo tailscale down`. It stays down after a reboot. To remove it
+     completely instead, run `sudo systemctl disable --now tailscaled`.
+
+   `tailmix status` warns while another Tailscale client is connected.
+
+2. Install and start tailmix (macOS, or Linux with systemd):
 
    ```sh
    curl -fsSL https://tailmix.net/install.sh | sudo sh
    ```
 
-   This serves `install.sh` from the latest GitHub release. To read it first,
+   This serves `install.sh` from the GitHub release tailmix.net currently rolls
+   out, pinned to install that release. To read it first,
    run `curl -fLO https://tailmix.net/install.sh`, then `sudo sh install.sh`.
 
-2. Log in to your first tailnet and open the link it prints:
+3. Log in to your first tailnet and open the link it prints:
 
    ```sh
    sudo tailmix ts login
@@ -32,7 +39,7 @@ routes and DNS.
 
    tailmix creates a profile named `default` for it.
 
-3. Check it:
+4. Check it:
 
    ```sh
    tailmix status
@@ -133,14 +140,28 @@ without restarting other profiles.
 
 ## Updates
 
-Installs from `install.sh` update themselves: they check stable GitHub releases
-daily, verify release checksums, and restart the daemon.
+Installs from `install.sh` update themselves. About daily, the daemon asks
+`https://tailmix.net/api/update` which release to run. tailmix.net rolls new
+releases out gradually and can pause or roll them back; when it names a
+release, the daemon downloads it from GitHub, verifies its checksum, and
+restarts. If tailmix.net is unreachable, nothing is installed.
+
+Each check sends the running tailmix version, a random installation ID
+created on the first check and kept in the daemon state, whether you started
+the check (`update check` or `update apply`), and Tailscale's host
+information for this machine, such as OS and version, hostname, CPU
+architecture, Go and Tailscale versions, distribution, and container or cloud
+environment. tailmix.net keeps the latest of these per installation ID and
+does not store IP addresses. Nothing is sent when automatic updates are
+disabled, except by an explicit `update check` or `update apply`.
 
 ```sh
 tailmix update status
 sudo tailmix update apply
 sudo tailmix update disable           # or: enable
 ```
+
+`update disable` stops automatic updates and the check-ins; it is the opt-out.
 
 Homebrew installs from source are updated by Homebrew instead.
 
@@ -161,6 +182,7 @@ For PowerShell, run
 
 - [Linux guide](docs/linux-install.md)
 - [Command reference: profiles, routes, exit nodes, DNS](docs/profile-management.md)
+- [Control API event stream](docs/control-events.md)
 - [Raw WireGuard profiles](docs/wireguard.md)
 - [Architecture](docs/architecture.md)
 - [Development](DEVELOPMENT.md)

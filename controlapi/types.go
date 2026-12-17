@@ -43,7 +43,6 @@ type Profile struct {
 	Name                   string                  `json:"name"`
 	Kind                   string                  `json:"kind,omitempty"`
 	StateDir               string                  `json:"stateDir"`
-	Hostname               string                  `json:"hostname,omitempty"`
 	Enabled                bool                    `json:"enabled"`
 	Removed                bool                    `json:"removed"`
 	AcceptAllRoutes        bool                    `json:"acceptAllRoutes"`
@@ -122,11 +121,35 @@ type Profiles struct {
 	Profiles []Profile `json:"profiles"`
 }
 
+// ProfilePeers is a read-only view of peers reachable through the host TUN.
+type ProfilePeers struct {
+	ProfileID string `json:"profileId"`
+	Peers     []Peer `json:"peers"`
+}
+
+type Peer struct {
+	NodeID             string       `json:"nodeId"`
+	DNSName            string       `json:"dnsName"`
+	Online             bool         `json:"online"`
+	SupportsSSH        bool         `json:"supportsSSH"`
+	EffectiveAddresses []netip.Addr `json:"effectiveAddresses"`
+}
+
+// PeerSSHTarget contains only an installed effective destination and host keys
+// advertised by the selected peer. It never discovers keys by connecting.
+type PeerSSHTarget struct {
+	ProfileID string     `json:"profileId"`
+	NodeID    string     `json:"nodeId"`
+	Address   netip.Addr `json:"address"`
+	HostKeys  []string   `json:"hostKeys"`
+}
+
 // Status is a daemon-wide snapshot of active profiles and the policy selected
 // from them. Available-but-unselected routes and exit nodes remain available
 // through their dedicated list endpoints.
 type Status struct {
 	State         string        `json:"state"`
+	Warnings      []string      `json:"warnings,omitempty"`
 	Profiles      []Profile     `json:"profiles"`
 	IPRoutes      IPRoutes      `json:"ipRoutes"`
 	ExitNodes     ExitNodes     `json:"exitNodes"`
@@ -137,14 +160,12 @@ type Status struct {
 type AddProfileRequest struct {
 	Name     string `json:"name"`
 	StateDir string `json:"stateDir,omitempty"`
-	Hostname string `json:"hostname,omitempty"`
 	AuthKey  string `json:"authKey,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type PatchProfileRequest struct {
-	Name     *string `json:"name,omitempty"`
-	Hostname *string `json:"hostname,omitempty"`
+	Name *string `json:"name,omitempty"`
 }
 
 type AvailableIPRoute struct {
@@ -368,6 +389,25 @@ type PatchSearchDomainsRequest struct {
 
 type ReplaceSearchDomainsRequest struct {
 	Desired []string `json:"desired"`
+}
+
+// OperatorsPath is the control API endpoint for the operator list. Changing
+// it requires root.
+const OperatorsPath = "/v1/operators"
+
+// Operators lists the users and groups that may manage tailmixd without
+// root. Each spec is a user name, uid:N, gid:N or group:NAME.
+type Operators struct {
+	Operators []string `json:"operators"`
+}
+
+type PatchOperatorsRequest struct {
+	Add    []string `json:"add,omitempty"`
+	Remove []string `json:"remove,omitempty"`
+}
+
+type ReplaceOperatorsRequest struct {
+	Operators []string `json:"operators"`
 }
 
 func NewError(code, format string, args ...any) *Error {
