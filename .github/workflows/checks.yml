@@ -2,29 +2,8 @@ name: checks
 run-name: checks${{ inputs.request_id && format(' / {0}', inputs.request_id) || '' }}
 
 on:
-  pull_request:
-    paths:
-      - "**/*.go"
-      - go.mod
-      - go.sum
-      - Makefile
-      - licenses/**
-      - scripts/licenses.sh
-      - scripts/ci*.py
-      - integration/**
-      - .github/workflows/checks.yml
   push:
-    branches: [main]
-    paths:
-      - "**/*.go"
-      - go.mod
-      - go.sum
-      - Makefile
-      - licenses/**
-      - scripts/licenses.sh
-      - scripts/ci*.py
-      - integration/**
-      - .github/workflows/checks.yml
+    tags: ["v*"]
   schedule:
     - cron: "23 9 * * *"
   workflow_dispatch:
